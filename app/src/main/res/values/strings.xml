@@ -1,0 +1,17 @@
+<resources>
+    <string name="app_name">ChessBot 3200</string>
+    <string name="accessibility_desc">Tự động chạm và kéo quân cờ trên bàn cờ thay bạn.</string>
+    <string name="ad_block_title">Chặn quảng cáo Duolingo</string>
+    <string name="ad_block_caption">Lọc tên miền quảng cáo qua DNS, áp dụng riêng cho Duolingo.</string>
+    <string name="ad_block_enable">Bật chặn quảng cáo</string>
+    <string name="ad_block_disable">Tắt chặn quảng cáo</string>
+    <string name="ad_block_off">Đang tắt</string>
+    <string name="ad_block_starting">Đang bật bộ lọc…</string>
+    <string name="ad_block_on">Đang bật cho Duolingo</string>
+    <string name="ad_block_failed">Không bật được bộ lọc. Hãy thử lại.</string>
+    <string name="ad_block_missing_app">Cần cài Duolingo để bật bộ lọc.</string>
+    <string name="ad_block_vpn_permission">Bạn cần cho phép kết nối VPN để lọc DNS.</string>
+    <string name="ad_block_other_vpn">Máy đang dùng VPN khác. Hãy ngắt VPN đó trước khi bật bộ lọc.</string>
+    <string name="ad_block_private_dns">DNS riêng đang dùng nhà cung cấp chỉ định. Hãy chọn chế độ Tự động để bật bộ lọc.</string>
+    <string name="ad_block_unsupported">Bộ lọc cần Android 10 trở lên.</string>
+</resources>
