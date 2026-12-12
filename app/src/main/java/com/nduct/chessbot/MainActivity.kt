@@ -17,6 +17,7 @@ import android.os.Bundle
 import android.provider.Settings
 import android.view.View
 import android.widget.Button
+import android.widget.CheckBox
 import android.widget.LinearLayout
 import android.widget.RadioButton
 import android.widget.RadioGroup
@@ -34,6 +35,7 @@ class MainActivity : AppCompatActivity() {
     private val prefsName = "chess_bot_prefs"
     private var playAsWhite = true
     private var autoPlay = true
+    private var humanLike = true
     private var moveMode = "swipe"
     private var targetElo = 3200
     private var movetimeMs = 1000
@@ -71,6 +73,7 @@ class MainActivity : AppCompatActivity() {
                 putExtra(OverlayService.EXTRA_RESULT_DATA, result.data)
                 putExtra(OverlayService.EXTRA_PLAY_WHITE, playAsWhite)
                 putExtra(OverlayService.EXTRA_AUTO_PLAY, autoPlay)
+                putExtra(OverlayService.EXTRA_HUMAN_LIKE, humanLike)
                 putExtra(OverlayService.EXTRA_MOVE_MODE, moveMode)
                 putExtra(OverlayService.EXTRA_ELO, targetElo)
                 putExtra(OverlayService.EXTRA_MOVETIME, movetimeMs)
@@ -190,6 +193,16 @@ class MainActivity : AppCompatActivity() {
             savePrefs()
         }
         root.addView(modeGroup)
+
+        val cbHumanLike = CheckBox(this).apply {
+            text = "Đi như người: thời gian nghĩ và thao tác biến thiên"
+            isChecked = humanLike
+            setOnCheckedChangeListener { _, checked ->
+                humanLike = checked
+                savePrefs()
+            }
+        }
+        root.addView(cbHumanLike)
 
         // Thanh Elo
         val tvElo = TextView(this).apply {
@@ -381,6 +394,7 @@ class MainActivity : AppCompatActivity() {
         getSharedPreferences(prefsName, Context.MODE_PRIVATE).edit()
             .putBoolean("play_white", playAsWhite)
             .putBoolean("auto_play", autoPlay)
+            .putBoolean("human_like", humanLike)
             .putString("move_mode", moveMode)
             .putInt("elo", targetElo)
             .putInt("movetime", movetimeMs)
@@ -391,6 +405,7 @@ class MainActivity : AppCompatActivity() {
         val sp = getSharedPreferences(prefsName, Context.MODE_PRIVATE)
         playAsWhite = sp.getBoolean("play_white", true)
         autoPlay = sp.getBoolean("auto_play", true)
+        humanLike = sp.getBoolean("human_like", true)
         moveMode = sp.getString("move_mode", "swipe") ?: "swipe"
         targetElo = sp.getInt("elo", 3200)
         movetimeMs = sp.getInt("movetime", 1000)

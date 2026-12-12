@@ -222,6 +222,18 @@ class BoardTracker {
         return twoMoves
     }
 
+    internal fun recoverPosition(previous: Board, scanned: Board): Board? {
+        val placement = scanned.fen.substringBefore(' ')
+        if (previous.fen.substringBefore(' ') == placement) return previous
+        val moves = inferScreenMoves(
+            previous, boardToSquareStates(scanned), boardToSquareStates(previous), allowReply = true,
+            confirmPromotion = { it.promotion == Piece.NONE || scanned.getPiece(it.to) == it.promotion }
+        ) ?: return null
+        val recovered = previous.clone()
+        moves.forEach { recovered.doMove(it) }
+        return recovered.takeIf { it.fen.substringBefore(' ') == placement }
+    }
+
     /**
      * Tìm nước đi hợp lệ của đối thủ khiến bàn cờ sau khi đi khớp chính xác nhất với ảnh chụp màn hình.
      */

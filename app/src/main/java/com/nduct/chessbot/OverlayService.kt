@@ -32,7 +32,9 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.core.app.NotificationCompat
 import com.github.bhlangonijr.chesslib.Board
+import com.github.bhlangonijr.chesslib.File
 import com.github.bhlangonijr.chesslib.Piece
+import com.github.bhlangonijr.chesslib.Rank
 import com.github.bhlangonijr.chesslib.Side
 import com.github.bhlangonijr.chesslib.Square
 import com.github.bhlangonijr.chesslib.move.Move
@@ -49,6 +51,7 @@ class OverlayService : Service() {
         const val EXTRA_RESULT_DATA = "result_data"
         const val EXTRA_PLAY_WHITE = "play_white"
         const val EXTRA_AUTO_PLAY = "auto_play"
+        const val EXTRA_HUMAN_LIKE = "human_like"
         const val EXTRA_MOVE_MODE = "move_mode" // "swipe" hoặc "tap"
         const val EXTRA_ELO = "elo"
         const val EXTRA_MOVETIME = "movetime"
@@ -74,8 +77,9 @@ class OverlayService : Service() {
     private val tracker = BoardTracker()
     private var board = Board()
 
-    private var playAsWhite = true
+    @Volatile private var playAsWhite = true
     @Volatile private var autoPlay = true
+    @Volatile private var humanLike = true
     @Volatile private var moveMode = "swipe"
     private var targetElo = 3200
     private var movetimeMs = 1000
@@ -84,8 +88,9 @@ class OverlayService : Service() {
     private var isCalibrating = false
     private var hasStarted = false
 
-    private var boardRect = Rect(0, 580, 720, 1300)
+    @Volatile private var boardRect = Rect(0, 580, 720, 1300)
     private var confirmedObservation: Array<BoardTracker.SquareState>? = null
+    private var activeBoardPackage: String? = null
     private var pendingMove: Move? = null
     private var canRetryWithTap = false
     private var lastCapturedBitmap: Bitmap? = null
@@ -146,6 +151,7 @@ class OverlayService : Service() {
             pauseTracking()
             playAsWhite = intent.getBooleanExtra(EXTRA_PLAY_WHITE, true)
             autoPlay = intent.getBooleanExtra(EXTRA_AUTO_PLAY, true)
+            humanLike = intent.getBooleanExtra(EXTRA_HUMAN_LIKE, true)
             moveMode = intent.getStringExtra(EXTRA_MOVE_MODE) ?: "swipe"
             targetElo = intent.getIntExtra(EXTRA_ELO, 3200)
             movetimeMs = intent.getIntExtra(EXTRA_MOVETIME, 1000)
@@ -411,45 +417,27 @@ class OverlayService : Service() {
 
         val btnSyncFen = Button(this).apply {
             text = "🔍 Quét FEN (khi đến lượt bạn)"
-            setOnClickListener {
-                closePanel()
-                pauseTracking()
-                val generation = loopGen.get()
-                worker.execute {
-                    val bmp = captureScreen(waitForNewFrameMs = 150L)
-                    val mySide = if (playAsWhite) Side.WHITE else Side.BLACK
-                    val rec = bmp?.let { autoAlignBoardAndRecognizeFen(it, playAsWhite, mySide) }
-                    if (rec != null) {
-                        board.loadFromFen(rec.fen)
-                        confirmedObservation = observeBoard(bmp)
-                        pendingMove = null
-                    }
-                    mainHandler.post {
-                        if (loopGen.get() != generation) return@post
-                        if (rec != null) {
-                            updateStatus("Đã quét FEN (${boardRect.top})!")
-                            Toast.makeText(this@OverlayService, "Đã tự căn & đồng bộ thế cờ thành công!", Toast.LENGTH_SHORT).show()
-                        } else {
-                            Toast.makeText(this@OverlayService, "Không thấy đủ 2 Vua. Hãy kiểm tra lại phe Trắng/Đen hoặc bấm Căn khung!", Toast.LENGTH_LONG).show()
-                        }
-                    }
-                }
-            }
+            setOnClickListener { scanFen() }
         }
         layout.addView(btnSyncFen)
 
         val btnLearn = Button(this).apply {
             text = "🎓 Học quân cờ (App khác)"
             setOnClickListener {
+                val targetPackage = ChessAccessibilityService.foregroundPackageName
                 closePanel()
                 pauseTracking()
                 worker.execute {
+                    pieceClassifier.useProfile(targetPackage)
                     val bmp = captureScreen(waitForNewFrameMs = 150L)
-                    val ok = bmp != null && pieceClassifier.learnFromStartingBoard(bmp, boardRect, playAsWhite)
+                    val ok = bmp != null && pieceClassifier.learnFromStartingBoard(
+                        bmp, boardRect, playAsWhite, targetPackage
+                    )
                     mainHandler.post {
                         Toast.makeText(
                             this@OverlayService,
-                            if (ok) "Đã học bộ quân cờ mới thành công!" else "Lỗi chụp màn hình khi học mẫu!",
+                            if (ok) "Đã lưu mẫu quân cho ứng dụng này. Mẫu sẽ dùng lại ở lần sau."
+                            else "Không học được. Hãy căn đúng bàn cờ đầu ván rồi thử lại.",
                             Toast.LENGTH_SHORT
                         ).show()
                     }
@@ -457,6 +445,12 @@ class OverlayService : Service() {
             }
         }
         layout.addView(btnLearn)
+        layout.addView(TextView(this).apply {
+            text = "App cờ mới: căn bàn cờ, mở ván mới rồi học quân một lần. Mẫu được lưu riêng theo app."
+            setTextColor(Color.LTGRAY)
+            textSize = 12f
+            setPadding(4, 0, 4, 12)
+        })
 
         val btnSide = Button(this).apply {
             text = "🔁 Phe: ${if (playAsWhite) "Trắng" else "Đen"}"
@@ -567,6 +561,7 @@ class OverlayService : Service() {
         if (isCalibrating) return
         isCalibrating = true
         pauseTracking()
+        activateCurrentBoardProfile()
 
         val cView = CalibrateBoxView(this, boardRect, screenW, screenH)
         calibrateView = cView
@@ -643,47 +638,96 @@ class OverlayService : Service() {
         }
     }
 
-    /**
-     * Tự động dò lại tọa độ bàn cờ theo màn hình hiện tại (Bot Oscar vs Online 10:00 vs Puzzle)
-     * và chọn vị trí có độ tin cậy nhận diện 12 quân cờ (đủ 2 Vua) cao nhất.
-     */
-    private fun autoAlignBoardAndRecognizeFen(
-        bmp: Bitmap,
-        playAsWhite: Boolean,
-        turnSide: Side
-    ): PieceClassifier.FenRecognition? {
-        val currentRec = pieceClassifier.recognizeFenWithScore(bmp, boardRect, playAsWhite, turnSide)
-        if (currentRec != null && currentRec.confidence >= 0.72f) {
-            return currentRec
-        }
+    private data class AlignedFen(val rect: Rect, val recognition: PieceClassifier.FenRecognition)
 
-        val approx = tracker.autoDetectBoardRect(bmp) ?: boardRect
-        var bestRec = currentRec
-        var bestRect = boardRect
+    private fun scanFen() {
+        closePanel()
+        pauseTracking()
+        val generation = loopGen.get()
+        val bubble = bubbleContainer
+        bubble?.visibility = View.INVISIBLE
 
-        val candidateTops = LinkedHashSet<Int>()
-        for (dy in listOf(0, 8, -8, 12, -12, 16, -16, 4, -4)) {
-            candidateTops.add((approx.top + dy).coerceIn(0, maxOf(0, bmp.height - approx.width())))
-        }
-        for (dy in listOf(0, 8, -8, 12, -12)) {
-            candidateTops.add((boardRect.top + dy).coerceIn(0, maxOf(0, bmp.height - boardRect.width())))
-        }
-
-        val bw = approx.width()
-        for (topY in candidateTops) {
-            val candRect = Rect(approx.left, topY, approx.left + bw, topY + bw)
-            val rec = pieceClassifier.recognizeFenWithScore(bmp, candRect, playAsWhite, turnSide)
-            if (rec != null && (bestRec == null || rec.confidence > bestRec.confidence)) {
-                bestRec = rec
-                bestRect = candRect
+        mainHandler.postDelayed({
+            if (loopGen.get() != generation) {
+                bubble?.visibility = View.VISIBLE
+                return@postDelayed
             }
-        }
+            worker.execute {
+                val result = runCatching {
+                    if (loopGen.get() != generation) return@runCatching null
+                    activateCurrentBoardProfile()
+                    val frame = captureScreen(waitForNewFrameMs = 350L)
+                        ?: error("Không nhận được ảnh màn hình. Hãy cấp lại quyền chụp màn hình.")
+                    val scan = findAlignedFen(frame, playAsWhite, turnSide = null)
+                        ?: error("Chưa đọc rõ thế cờ. Hãy lưu khung sát 8×8 ô rồi quét lại khi quân cờ đứng yên.")
+                    val imported = Board().apply { loadFromFen(scan.recognition.fen) }
+                    val recovered = tracker.recoverPosition(board, imported)
+                        ?: tracker.recoverPosition(Board(), imported)
+                        ?: imported
+                    val side = recovered.sideToMove
+                    if (recovered.squareAttackedBy(recovered.getKingSquare(side.flip()), side) != 0L) {
+                        error("Thế cờ và lượt đi không khớp. Kiểm tra phe ở dưới và quét khi đến lượt bạn.")
+                    }
+                    val whiteAtBottom = scan.recognition.whiteAtBottom
+                    val observation = observeBoard(frame, scan.rect, whiteAtBottom)
+                    if (loopGen.get() != generation) return@runCatching null
+                    useBoardRect(scan.rect)
+                    playAsWhite = whiteAtBottom
+                    board = recovered
+                    confirmedObservation = observation
+                    pendingMove = null
+                    canRetryWithTap = false
+                    val sideName = if (side == Side.WHITE) "Trắng" else "Đen"
+                    "Đã quét FEN · $sideName đi"
+                }
+                mainHandler.post {
+                    bubble?.visibility = View.VISIBLE
+                    if (loopGen.get() != generation) return@post
+                    result.onSuccess { it?.let(::updateStatus) }.onFailure {
+                        val message = it.message ?: "Không đọc được thế cờ. Hãy thử quét lại."
+                        updateStatus("Quét FEN thất bại")
+                        Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+                    }
+                }
+            }
+        }, 160L)
+    }
 
-        if (bestRec != null && bestRect != boardRect) {
-            boardRect = bestRect
+    private fun useBoardRect(rect: Rect) {
+        if (rect != boardRect) {
+            boardRect = rect
             saveBoardRect()
         }
-        return bestRec
+    }
+
+    private fun findAlignedFen(
+        bitmap: Bitmap,
+        whiteAtBottom: Boolean,
+        turnSide: Side?
+    ): AlignedFen? {
+        activateCurrentBoardProfile()
+        val saved = boardRect
+        var best = pieceClassifier.recognizeFenWithScore(bitmap, saved, whiteAtBottom, turnSide)
+            ?.let { AlignedFen(saved, it) }
+        if (best != null && best.recognition.confidence >= 0.85f) return best
+
+        val candidates = linkedSetOf<Rect>()
+        val detected = tracker.autoDetectBoardRect(bitmap)
+        for (base in listOfNotNull(detected, saved)) {
+            if (base.height() > bitmap.height || base.width() > bitmap.width) continue
+            for (dy in listOf(0, 4, -4, 8, -8, 12, -12, 16, -16)) {
+                val top = (base.top + dy).coerceIn(0, bitmap.height - base.height())
+                candidates.add(Rect(base.left, top, base.right, top + base.height()))
+            }
+        }
+        for (rect in candidates) {
+            if (rect == saved) continue
+            val recognition = pieceClassifier.recognizeFenWithScore(bitmap, rect, whiteAtBottom, turnSide) ?: continue
+            if (best == null || recognition.confidence > best.recognition.confidence) {
+                best = AlignedFen(rect, recognition)
+            }
+        }
+        return best?.takeIf { it.recognition.confidence >= 0.72f }
     }
 
     private fun isActive(generation: Int): Boolean = isRunningBot && loopGen.get() == generation
@@ -747,7 +791,12 @@ class OverlayService : Service() {
             if (!synchronizeBoard(generation, allowReply)) {
                 val elapsed = SystemClock.elapsedRealtime() - mismatchSince
                 if (elapsed >= 3000L) {
-                    val message = "Chưa khớp thế cờ • Quét FEN khi đến lượt bạn"
+                    val currentPackage = activeBoardPackage
+                    val message = if (currentPackage != null && !pieceClassifier.hasProfile(currentPackage)) {
+                        "Chưa có mẫu quân cho app này • Học quân ở đầu ván"
+                    } else {
+                        "Chưa khớp thế cờ • Quét FEN khi đến lượt bạn"
+                    }
                     if (!continuous) return message
                     postTrackingStatus(generation, message)
                 } else {
@@ -770,18 +819,25 @@ class OverlayService : Service() {
             }
 
             postTrackingStatus(generation, "Đang tính...")
-            val pvCount = if (autoPlay) 1 else 2
+            val pvCount = if (autoPlay && !humanLike) 1 else 2
             if (!engineStarted) {
                 stockfish.start(elo = targetElo, multiPv = pvCount)
                 engineStarted = true
             }
             val fen = board.fen
-            val result = stockfish.getBestMove(fen, movetimeMs, multiPv = pvCount)
+            val searchTimeMs = if (autoPlay && humanLike) humanSearchTimeMs() else movetimeMs
+            val result = stockfish.getBestMove(fen, searchTimeMs, multiPv = pvCount)
             if (!isActive(generation)) return null
+
+            if (autoPlay && humanLike) {
+                postTrackingStatus(generation, "Đang cân nhắc...")
+                Thread.sleep(humanThinkingPauseMs())
+                if (!isActive(generation)) return null
+            }
 
             // The screen may have changed during the engine search.
             if (!synchronizeBoard(generation, allowReply = true) || board.fen != fen) continue
-            val move = result.bestMove?.let { parseUciMove(it, board) } ?: return "Hết nước đi"
+            val move = chooseMove(result) ?: return "Hết nước đi"
             val failure = performMoveOnBoard(generation, move, result, continuous)
             if (failure != null || !isActive(generation)) return failure
             if (!continuous) return if (autoPlay) "Đã xác nhận nước đi" else null
@@ -789,23 +845,94 @@ class OverlayService : Service() {
         return null
     }
 
-    private fun observeBoard(bitmap: Bitmap): Array<BoardTracker.SquareState> =
-        tracker.analyzeBoardState(bitmap, boardRect, playAsWhite)
+    private fun humanSearchTimeMs(): Int =
+        (movetimeMs * kotlin.random.Random.nextDouble(0.75, 1.35)).toInt().coerceIn(200, 5000)
+
+    private fun humanThinkingPauseMs(): Long {
+        val legalMoves = board.legalMoves()
+        val captures = legalMoves.count { board.getPiece(it.to) != Piece.NONE }
+        val basePause = kotlin.random.Random.nextLong(350L, 1301L)
+        val mobilityFactor = 0.7f + legalMoves.size.coerceAtMost(45) / 45f * 0.75f
+        val tacticalPause = when {
+            captures >= 4 -> 420L
+            captures > 0 -> 180L
+            else -> 0L
+        }
+        return ((basePause + tacticalPause) * mobilityFactor).toLong().coerceIn(300L, 2400L)
+    }
+
+    private fun chooseMove(result: StockfishEngine.EngineResult): Move? {
+        val best = result.bestMove?.let { parseUciMove(it, board) } ?: return null
+        if (!autoPlay || !humanLike) return best
+
+        val second = result.secondMove?.let { parseUciMove(it, board) } ?: return best
+        val scoreGap = result.scoreGapCp ?: return best
+        val (maxGapCp, selectionChance) = when {
+            targetElo < 1600 -> 180 to 0.32
+            targetElo < 2200 -> 100 to 0.20
+            else -> 50 to 0.08
+        }
+        return if (scoreGap <= maxGapCp && kotlin.random.Random.nextDouble() < selectionChance) second else best
+    }
+
+    private fun observeBoard(
+        bitmap: Bitmap,
+        rect: Rect = boardRect,
+        whiteAtBottom: Boolean = playAsWhite
+    ): Array<BoardTracker.SquareState> = tracker.analyzeBoardState(bitmap, rect, whiteAtBottom)
+
+    /**
+     * Kiểm tra xem có tốt nào sắp phong không (tốt trắng ở hàng 7, tốt đen ở hàng 2).
+     * Trả về danh sách các ô (Square) có tốt sắp phong.
+     */
+    private fun getImminentPromotionSquares(): List<Square> {
+        val mySide = if (playAsWhite) Side.WHITE else Side.BLACK
+        val promoRank = if (mySide == Side.WHITE) 6 else 1 // 0-indexed: rank 7 = index 6, rank 2 = index 1
+        val promoFile = if (mySide == Side.WHITE) 'P' else 'p'
+        val squares = mutableListOf<Square>()
+        val boardFen = board.fen.substringBefore(' ')
+        val ranks = boardFen.split('/')
+        if (ranks.size == 8) {
+            val rankStr = ranks[7 - promoRank] // FEN ranks from 8 to 1
+            for (file in 0 until 8) {
+                val c = rankStr[file]
+                if (c == promoFile) {
+                    squares.add(Square.encode(Rank.values()[promoRank], File.values()[file]))
+                }
+            }
+        }
+        return squares
+    }
+
+    /**
+     * Sử dụng nhận diện FEN chi tiết từ PieceClassifier để xác định trực quan các ô phong tốt.
+     * Hữu ích để xác nhận khi tốt đã thực sự đến hàng cuối và sắp phong.
+     */
+    private fun getVisualPromotionSquares(bitmap: Bitmap): List<Square> {
+        val detailed = pieceClassifier.recognizeFenDetailed(bitmap, boardRect, playAsWhite, board.sideToMove)
+        return detailed?.potentialPromotionSquares?.map { idx ->
+            val rank = idx / 8
+            val file = idx % 8
+            Square.encode(Rank.values()[rank], File.values()[file])
+        } ?: emptyList()
+    }
 
     private fun stableObservation(
         generation: Int,
-        observed: Array<BoardTracker.SquareState>
+        observed: Array<BoardTracker.SquareState>,
+        rect: Rect = boardRect
     ): Bitmap? {
         // A static display may only deliver a new frame when something changes.
         // Poll the latest frame after the quiet interval, using the cached image if the display is idle.
         Thread.sleep(260L)
         if (!isActive(generation)) return null
         val latest = captureScreen(waitForNewFrameMs = 80L) ?: return null
-        return latest.takeIf { observeBoard(it).contentEquals(observed) }
+        return latest.takeIf { observeBoard(it, rect).contentEquals(observed) }
     }
 
     private fun synchronizeBoard(generation: Int, allowReply: Boolean): Boolean {
         if (!isActive(generation)) return false
+        activateCurrentBoardProfile()
         val bitmap = captureScreen(waitForNewFrameMs = 80L) ?: return false
         val observed = observeBoard(bitmap)
         val previous = confirmedObservation ?: tracker.boardToSquareStates(board)
@@ -842,9 +969,9 @@ class OverlayService : Service() {
         // For an already tracked game, keep the move history and turn when recognition is ambiguous.
         if (confirmedObservation != null || pending != null) return false
         val side = if (playAsWhite) Side.WHITE else Side.BLACK
-        val recognized = autoAlignBoardAndRecognizeFen(bitmap, playAsWhite, side) ?: return false
-        if (recognized.confidence < 0.72f) return false
-        val aligned = observeBoard(bitmap)
+        val scan = findAlignedFen(bitmap, playAsWhite, side) ?: return false
+        val recognized = scan.recognition
+        val aligned = observeBoard(bitmap, scan.rect)
         val startingPosition = tracker.boardToSquareStates(board)
         val candidate = Board().apply { loadFromFen(recognized.fen) }
         val candidateStates = tracker.boardToSquareStates(candidate)
@@ -859,13 +986,32 @@ class OverlayService : Service() {
         }
         if (openingMoves == null && tracker.countMatchingSquares(startingPosition, aligned) >= 60) return false
 
-        val stable = stableObservation(generation, aligned) ?: return false
-        val second = pieceClassifier.recognizeFenWithScore(stable, boardRect, playAsWhite, side)
+        val stable = stableObservation(generation, aligned, scan.rect) ?: return false
+        val second = pieceClassifier.recognizeFenWithScore(stable, scan.rect, playAsWhite, side)
         if (second?.fen != recognized.fen || !isActive(generation)) return false
+        useBoardRect(scan.rect)
         if (openingMoves == null) board = candidate
         else openingMoves.forEach { board.doMove(it) }
         confirmedObservation = aligned
         return true
+    }
+
+    private fun activateCurrentBoardProfile(): String? {
+        val packageName = ChessAccessibilityService.foregroundPackageName ?: activeBoardPackage
+        if (packageName == null || packageName == activeBoardPackage) return activeBoardPackage
+
+        val previousPackage = activeBoardPackage
+        val hadPosition = confirmedObservation != null || board.backup.isNotEmpty() || pendingMove != null
+        activeBoardPackage = packageName
+        pieceClassifier.useProfile(packageName)
+        loadBoardRect(packageName, resetWhenMissing = previousPackage != null)
+        if (hadPosition) {
+            board = Board()
+            confirmedObservation = null
+            pendingMove = null
+            canRetryWithTap = false
+        }
+        return packageName
     }
 
     private fun performMoveOnBoard(
@@ -991,9 +1137,9 @@ class OverlayService : Service() {
         val dispatchOpen = AtomicBoolean(true)
         val canContinue = { dispatchOpen.get() && isActive(generation) }
         if (mode == "swipe") {
-            acc.playMoveSwipe(x1, y1, x2, y2, isPromo, canContinue) { latch.countDown() }
+            acc.playMoveSwipe(x1, y1, x2, y2, isPromo, humanLike, canContinue) { latch.countDown() }
         } else {
-            acc.playMoveTap(x1, y1, x2, y2, isPromo, canContinue) { latch.countDown() }
+            acc.playMoveTap(x1, y1, x2, y2, isPromo, humanLike, canContinue) { latch.countDown() }
         }
         latch.await(2200L, TimeUnit.MILLISECONDS)
         dispatchOpen.set(false)
@@ -1024,24 +1170,26 @@ class OverlayService : Service() {
     }
 
     private fun saveBoardRect() {
+        val prefix = activeBoardPackage?.let { "board_${it}_" } ?: ""
         getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-            .putInt("left", boardRect.left)
-            .putInt("top", boardRect.top)
-            .putInt("right", boardRect.right)
-            .putInt("bottom", boardRect.bottom)
+            .putInt("${prefix}left", boardRect.left)
+            .putInt("${prefix}top", boardRect.top)
+            .putInt("${prefix}right", boardRect.right)
+            .putInt("${prefix}bottom", boardRect.bottom)
             .apply()
     }
 
-    private fun loadBoardRect() {
+    private fun loadBoardRect(profilePackage: String? = null, resetWhenMissing: Boolean = false) {
         val sp = getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        if (sp.contains("left")) {
+        val prefix = profilePackage?.let { "board_${it}_" } ?: ""
+        if (sp.contains("${prefix}left")) {
             boardRect = Rect(
-                sp.getInt("left", 0),
-                sp.getInt("top", 580),
-                sp.getInt("right", screenW),
-                sp.getInt("bottom", 580 + screenW)
+                sp.getInt("${prefix}left", 0),
+                sp.getInt("${prefix}top", 580),
+                sp.getInt("${prefix}right", screenW),
+                sp.getInt("${prefix}bottom", 580 + screenW)
             )
-        } else {
+        } else if (resetWhenMissing || profilePackage == null) {
             boardRect = Rect(0, 580, screenW, 580 + screenW)
         }
     }

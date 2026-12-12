@@ -13,7 +13,8 @@ class StockfishEngine(private val context: Context) {
         val bestMove: String?,
         val secondMove: String? = null,
         val evalText: String = "",
-        val depth: Int = 0
+        val depth: Int = 0,
+        val scoreGapCp: Int? = null
     )
 
     private var process: Process? = null
@@ -84,6 +85,10 @@ class StockfishEngine(private val context: Context) {
         var bestDepth = 0
         var pv1Move: String? = null
         var pv2Move: String? = null
+        var pv1ScoreCp: Int? = null
+        var pv2ScoreCp: Int? = null
+        var pv1ScoreDepth = -1
+        var pv2ScoreDepth = -1
 
         while (true) {
             val line = reader?.readLine() ?: return EngineResult(null, null, evalText, bestDepth)
@@ -104,11 +109,16 @@ class StockfishEngine(private val context: Context) {
                 if (pvNum == 1) {
                     if (d >= bestDepth) bestDepth = d
                     if (firstPvMove != null) pv1Move = firstPvMove
-                    val scoreIdx = tokens.indexOf("score")
-                    if (scoreIdx != -1 && scoreIdx + 2 < tokens.size) {
-                        val type = tokens[scoreIdx + 1]
-                        val valInt = tokens[scoreIdx + 2].toIntOrNull()
-                        if (valInt != null) {
+                } else if (pvNum == 2 && firstPvMove != null) {
+                    pv2Move = firstPvMove
+                }
+
+                val scoreIdx = tokens.indexOf("score")
+                if (scoreIdx != -1 && scoreIdx + 2 < tokens.size) {
+                    val type = tokens[scoreIdx + 1]
+                    val valInt = tokens[scoreIdx + 2].toIntOrNull()
+                    if (valInt != null) {
+                        if (pvNum == 1) {
                             evalText = if (type == "mate") {
                                 "M$valInt"
                             } else {
@@ -116,9 +126,16 @@ class StockfishEngine(private val context: Context) {
                                 if (pawns >= 0) String.format("+%.2f", pawns) else String.format("%.2f", pawns)
                             }
                         }
+                        if (type == "cp") {
+                            if (pvNum == 1 && d >= pv1ScoreDepth) {
+                                pv1ScoreCp = valInt
+                                pv1ScoreDepth = d
+                            } else if (pvNum == 2 && d >= pv2ScoreDepth) {
+                                pv2ScoreCp = valInt
+                                pv2ScoreDepth = d
+                            }
+                        }
                     }
-                } else if (pvNum == 2 && firstPvMove != null) {
-                    pv2Move = firstPvMove
                 }
             }
 
@@ -130,7 +147,10 @@ class StockfishEngine(private val context: Context) {
                     bestMove = finalBest ?: pv1Move,
                     secondMove = if (pv2Move != finalBest) pv2Move else null,
                     evalText = evalText,
-                    depth = bestDepth
+                    depth = bestDepth,
+                    scoreGapCp = if (pv1ScoreCp != null && pv2ScoreCp != null &&
+                        pv1ScoreDepth == pv2ScoreDepth
+                    ) (pv1ScoreCp - pv2ScoreCp).coerceAtLeast(0) else null
                 )
             }
         }
